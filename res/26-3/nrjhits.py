@@ -1,51 +1,54 @@
 import time
-from urllib.parse import urljoin
 from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
 
 URL = "https://www.nrj.fr/nrj-hits"
-CHALLENGE_MARKERS = ("just a moment", "checking your browser", "attention required")
+CHALLENGE_TITLES = ("just a moment", "checking your browser", "attention required", "access denied")
 
 
-def is_cloudflare_challenge(page) -> bool:
-    try:
-        title = (page.title() or "").lower()
-        body_text = (page.inner_text("body") or "").lower()
-    except Exception:
-        return True
-    combined = f"{title}\n{body_text}"
-    return any(marker in combined for marker in CHALLENGE_MARKERS)
+def is_challenge_title(title: str) -> bool:
+    t = (title or "").strip().lower()
+    return any(marker in t for marker in CHALLENGE_TITLES)
 
 
-def extract_nrj_hits_stream(url: str = URL, timeout_sec: int = 45, headless: bool = True) -> dict:
+def extract_nrj_hits_stream(url: str = URL, timeout_sec: int = 90, headless: bool = True) -> dict:
     with sync_playwright() as p:
         browser = p.chromium.launch(
             headless=headless,
             args=[
                 "--disable-blink-features=AutomationControlled",
+                "--disable-dev-shm-usage",
                 "--no-sandbox",
             ],
         )
         context = browser.new_context(
             locale="fr-FR",
+            timezone_id="Europe/Paris",
+            viewport={"width": 1366, "height": 768},
             user_agent=(
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                 "AppleWebKit/537.36 (KHTML, like Gecko) "
                 "Chrome/131.0.0.0 Safari/537.36"
             ),
         )
+        context.add_init_script(
+            "Object.defineProperty(navigator, 'webdriver', { get: () => undefined });"
+        )
         page = context.new_page()
-        page.set_default_timeout(timeout_sec * 1000)
+        page.set_default_timeout(30000)
 
         try:
-            page.goto(url, wait_until="domcontentloaded")
+            page.goto(url, wait_until="domcontentloaded", timeout=45000)
             deadline = time.monotonic() + timeout_sec
+            last_title = ""
 
-            # Cloudflare "Just a moment..." ekranı geçene kadar bekle
             while time.monotonic() < deadline:
-                player_el = page.locator('[data-controller="jwplayer-live"]').first
-                has_player = player_el.count() > 0
+                try:
+                    last_title = page.title() or ""
+                except Exception:
+                    last_title = ""
 
-                if not is_cloudflare_challenge(page) and has_player:
+                player_el = page.locator('[data-controller="jwplayer-live"]').first
+                if not is_challenge_title(last_title) and player_el.count() > 0:
                     m3u8_url = player_el.get_attribute("data-jwplayer-live-file-value")
                     token = player_el.get_attribute("data-jwplayer-live-token-value")
                     protected = player_el.get_attribute("data-jwplayer-live-protected-value")
@@ -63,9 +66,17 @@ def extract_nrj_hits_stream(url: str = URL, timeout_sec: int = 45, headless: boo
                             "protected": protected,
                         }
 
-                page.wait_for_timeout(1000)
+                page.wait_for_timeout(1500)
 
-            raise TimeoutError("Cloudflare doğrulaması veya player elementi zaman aşımına uğradı.")
+            snippet = ""
+            try:
+                snippet = (page.content() or "")[:400].replace("\n", " ")
+            except Exception:
+                pass
+
+            raise TimeoutError(
+                f"Zaman aşımı ({timeout_sec}s). Son title='{last_title}', url='{page.url}', html='{snippet}'"
+            )
         except PlaywrightTimeoutError as exc:
             raise TimeoutError(f"Sayfa yükleme zaman aşımı: {exc}") from exc
         finally:
