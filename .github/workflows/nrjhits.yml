@@ -20,7 +20,13 @@ jobs:
         run: |
           git config --global user.email "<>"
           git config --global user.name "nrjhits bot"
-      
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install playwright
+          playwright install chromium
+          
       - name: updating nrjhits
         run: python3 res/26-3/nrjhits.py > res/26-3/nrjhits_debug.txt
         
